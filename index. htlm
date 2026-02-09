@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<title>Browser Minecraft Ultimate 2026</title>
+<style>
+body{margin:0;overflow:hidden;background:#000;font-family:'Press Start 2P',cursive;color:white;}
+#ui{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);}
+#hp,#hunger{margin-bottom:2px;}
+#hotbar{display:flex;gap:4px;margin-top:4px;}
+.slot{width:40px;height:40px;border:2px solid #555;display:flex;align-items:center;justify-content:center;background:rgba(139,139,139,.5);}
+.slot.active{border-color:#fff;}
+#inv,#trade,#anvil{position:absolute;background:#222;padding:10px;display:none;color:white;top:50%;left:50%;transform:translate(-50%,-50%);}
+button{font-family:inherit;margin:2px;}
+</style>
+</head>
+<body>
+<div id="ui">
+  <div id="hp"></div>
+  <div id="hunger"></div>
+  <div id="hotbar"></div>
+</div>
+
+<!-- Inventar -->
+<div id="inv">
+  <h3>Inventar</h3>
+  <div id="invSlots"></div>
+  <button onclick="craft('planks')">Holz → Bretter</button>
+  <button onclick="craft('sticks')">Bretter → Sticks</button>
+  <button onclick="craft('pickaxe')">Pickaxe</button>
+  <button onclick="craft('shield')">Schild</button>
+  <button onclick="craft('steak')">Steak</button>
+  <button onclick="craft('bread')">Brot</button>
+  <button onclick="toggleInv()">Schließen</button>
+</div>
+
+<!-- Villager Trading -->
+<div id="trade">
+  <h3>Handel mit Villager</h3>
+  <div id="tradeSlots"></div>
+  <button onclick="closeTrade()">Schließen</button>
+</div>
+
+<!-- Amboss / Verzauberung -->
+<div id="anvil">
+  <h3>Amboss / Verzauberungen</h3>
+  <button onclick="enchantItem()">Verzaubern</button>
+  <button onclick="closeAnvil()">Schließen</button>
+</div>
+
+<script type="module">
+import * as THREE from "https://cdn.skypack.dev/three@0.136.0";
+import { PointerLockControls } from "https://cdn.skypack.dev/three@0.136.0/examples/jsm/controls/PointerLockControls.js";
+
+/* ===== SCENE & CAMERA ===== */
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x87ceeb);
+const camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,0.1,1000);
+const renderer=new THREE.WebGLRenderer({antialias:false});
+renderer.setSize(innerWidth,innerHeight);
+document.body.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff,0x444444,1.2));
+const controls=new PointerLockControls(camera,document.body);
+onclick=()=>controls.lock();
+
+/* ===== TEXTURES ===== */
+const L=new THREE.TextureLoader();
+const tex={
+ grass:L.load("https://threejsfundamentals.org/threejs/resources/images/minecraft/grass.png"),
+ stone:L.load("https://threejsfundamentals.org/threejs/resources/images/minecraft/stone.png"),
+ wood:L.load("https://threejsfundamentals.org/threejs/resources/images/minecraft/oak_log.png"),
+ leaves:L.load("https://threejsfundamentals.org/threejs/resources/images/minecraft/grass.png")
+};
+Object.values(tex).forEach(t=>{ t.magFilter=t.minFilter=THREE.NearestFilter; });
+
+/* ===== VOXELS ===== */
+const voxels={};
+function addBlock(x,y,z,t){
+ const m=new THREE.Mesh(
+  new THREE.BoxGeometry(1,1,1),
+  new THREE.MeshLambertMaterial({map:tex[t]||tex.stone})
+ );
+ m.position.set(x,y,z); m.type=t; scene.add(m); voxels[`${x},${y},${z}`]=m;
+}
+
+/* ===== TREES ===== */
+function addTree(x,z){
+ const h=4+Math.floor(Math.random()*2);
+ for(let y=1;y<=h;y++) addBlock(x,y,z,"wood");
+ const leafStart=h-2;
+ for(let lx=-2;lx<=2;lx++){
+   for(let lz=-2;lz<=2;lz++){
+     for(let ly=leafStart;ly<=h+1;ly++){
+       if(Math.abs(lx)+Math.abs(lz)+Math.abs(ly-h)<4) addBlock(x+lx,ly,z+lz,"leaves");
+     }
+   }
+ }
+}
+
+/* ===== VILLAGES & VILLAGER ===== */
+const villagers=[];
+function addVillage(xStart,zStart){
+ for(let i=0;i<3;i++){
+   for(let j=0;j<3;j++){
+     addBlock(xStart+i,1,zStart+j,"wood");
+     addBlock(xStart+i,2,zStart+j,"wood");
+   }
+ }
+ for(let i=-1;i<=3;i++){
+   for(let j=-1;j<=3;j++){
+     addBlock(xStart+i,3,zStart+j,"stone");
+   }
+ }
+ const vMesh=new THREE.Mesh(new THREE.BoxGeometry(0.6,1.8,0.6),
+                             new THREE.MeshBasicMaterial({color:0xffff00}));
+ vMesh.position.set(xStart+1.5,1,zStart+1.5);
+ scene.add(vMesh);
+ villagers.push({mesh:vMesh,trade:{emerald:1,book:1}, pathPoints:null, currentTargetIndex:0, targetLectern:null, enchantCooldown:0});
+}
+
+/* ===== WORLD GEN ===== */
+for(let x=-15;x<15;x++){
+ for(let z=-15;z<15;z++){
+   addBlock(x,0,z,"grass");
+   if(Math.random()<0.05) addTree(x,z);
+   if(Math.random()<0.01) addVillage(x,z);
+ }
+}
+
+/* ===== PLAYER ===== */
+const player={ hp:20, hunger:20, inv:Array(9).fill(null), offhand:null, pos:camera.position.clone(), armor:{helmet:null,chest:null,legs:null,boots:null}};
+
+/* ===== UI ===== */
+let slot=0;
+function drawUI(){
+ document.getElementById("hp").textContent="❤️".repeat(Math.ceil(player.hp/2));
+ document.getElementById("hunger").textContent="🍗".repeat(Math.ceil(player.hunger/2));
+ const h=document.getElementById("hotbar");
+ h.innerHTML="";
+ player.inv.forEach((i,n)=>{
+   const d=document.createElement("div");
+   d.className="slot"+(n===slot?" active":"");
+   d.textContent=i?i.icon:"";
+   h.appendChild(d);
+ });
+}
+drawUI();
+function toggleInv(){ document.getElementById("inv").style.display = document.getElementById("inv").style.display==="block"?"none":"block"; }
+onkeydown=e=>{ if(e.code==="KeyE")toggleInv(); if(e.key>=1&&e.key<=9)slot=e.key-1; drawUI(); };
+
+/* ===== ITEMS & CRAFTING ===== */
+const items={
+ wood:{icon:"🪵"}, planks:{icon:"🧱"}, sticks:{icon:"🥢"},
+ pickaxe:{icon:"⛏️"}, shield:{icon:"🛡️"}, steak:{icon:"🥩"}, bread:{icon:"🍞"},
+ emerald:{icon:"💎"}, book:{icon:"📖"}, armor:{icon:"🥋"}
+};
+function give(type){ const i=player.inv.find(s=>!s); if(i!==undefined)player.inv[player.inv.indexOf(i)]={type,icon:items[type].icon}; drawUI(); }
+function craft(t){
+ if(t==="planks")give("planks");
+ if(t==="sticks")give("sticks");
+ if(t==="pickaxe")give("pickaxe");
+ if(t==="shield"){player.offhand="shield"; alert("Schild in Offhand!");}
+ if(t==="steak")give("steak");
+ if(t==="bread")give("bread");
+ if(t==="armor")give("armor");
+}
+
+/* ===== HUNGER ===== */
+const keys={};
+setInterval(()=>{
+ if(keys.KeyW||keys.KeyS||keys.KeyA||keys.KeyD){ player.hunger-=0.02; }
+ else{ player.hunger-=0.005; }
+ if(player.hunger<0)player.hunger=0;
+ drawUI();
+},100);
+function eat(itemType){
+ if(itemType==="steak"||itemType==="bread"){
+   player.hunger+=8; if(player.hunger>20)player.hunger=20;
+   const idx=player.inv.findIndex(i=>i&&i.type===itemType);
+   if(idx!==-1)player.inv[idx]=null;
+   drawUI();
+ }
+}
+
+/* ===== LESSEPULT / VILLAGER FARM ===== */
+const lecterns=[];
+function addLectern(x,y,z){
+  const mesh=new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshLambertMaterial({color:0x8b4513}));
+  mesh.position.set(x,y,z);
+  scene.add(mesh);
+  lecterns.push({mesh,x,y,z});
+}
+function villagerLecternFarm(){
+  villagers.forEach(v=>{
+    if(!v.targetLectern){
+      const l=lecterns.find(l=>{
+        const dx=l.x-v.mesh.position.x;
+        const dz=l.z-v.mesh.position.z;
+        return Math.sqrt(dx*dx+dz*dz)<2.5;
+      });
+      if(l)v.targetLectern=l;
+    }
+    if(v.targetLectern){
+      const dx=v.targetLectern.x-v.mesh.position.x;
+      const dz=v.targetLectern.z-v.mesh.position.z;
+      const dist=Math.sqrt(dx*dx+dz*dz);
+      if(dist>0.05){
+        v.mesh.position.x+=(dx/dist)*0.02;
+        v.mesh.position.z+=(dz/dist)*0.02;
+      } else {
+        if(!v.enchantCooldown || v.enchantCooldown<=0){
+          if(player.inv[slot] && player.inv[slot].type==="book"){
+            player.inv[slot].enchanted=true;
+            drawUI();
+            v.enchantCooldown=300;
+          }
+        } else v.enchantCooldown--;
+      }
+    }
+  });
+}
+
+/* ===== VILLAGER PFAD & TRADING ANIMATION ===== */
+function moveVillagers(){
+  villagers.forEach(v=>{
+    if(!v.pathPoints){
+      v.pathPoints=[
+        {x:v.mesh.position.x, z:v.mesh.position.z},
+        {x:v.mesh.position.x+2, z:v.mesh.position.z},
+        {x:v.mesh.position.x+2, z:v.mesh.position.z+2},
+        {x:v.mesh.position.x, z:v.mesh.position.z+2}
+      ];
+      v.currentTargetIndex=0;
+    }
+    const target=v.pathPoints[v.currentTargetIndex];
+    const dx=target.x-v.mesh.position.x;
+    const dz=target.z-v.mesh.position.z;
+    const dist=Math.sqrt(dx*dx+dz*dz);
+    if(dist>0.05){
+      v.mesh.position.x+=(dx/dist)*0.02;
+      v.mesh.position.z+=(dz/dist)*0.02;
+    } else v.currentTargetIndex=(v.currentTargetIndex+1)%v.pathPoints.length;
+  });
+}
+function villagerTradingAnimation(){
+  villagers.forEach(v=>{
+    const dx=v.mesh.position.x-player.pos.x;
+    const dz=v.mesh.position.z-player.pos.z;
+    const dist=Math.sqrt(dx*dx+dz*dz);
+    if(dist<3){
+      v.mesh.material.color.set(0xffaa00);
+      if(!v.tradeMesh){
+        v.tradeMesh=new THREE.Mesh(new THREE.BoxGeometry(0.3,0.3,0.3),new THREE.MeshBasicMaterial({color:0x00ff00}));
+        v.tradeMesh.position.set(v.mesh.position.x,v.mesh.position.y+1.5,v.mesh.position.z);
+        scene.add(v.tradeMesh);
+      }
+      v.tradeMesh.position.set(v.mesh.position.x,v.mesh.position.y+1.5,v.mesh.position.z);
+    } else {
+      v.mesh.material.color.set(0xffff00);
+      if(v.tradeMesh){ scene.remove(v.tradeMesh); v.tradeMesh=null; }
+    }
+  });
+}
+
+/* ===== LOOP ===== */
+onkeydown=e=>keys[e.code]=true;
+onkeyup=e=>keys[e.code]=false;
+function loop(){
+  requestAnimationFrame(loop);
+  if(controls.isLocked){
+    if(keys.KeyW)controls.moveForward(0.1);
+    if(keys.KeyS)controls.moveForward(-0.1);
+    if(keys.KeyA)controls.moveRight(-0.1);
+    if(keys.KeyD)controls.moveRight(0.1);
+    player.pos.copy(camera.position);
+  }
+  moveVillagers();
+  villagerTradingAnimation();
+  villagerLecternFarm();
+  renderer.render(scene,camera);
+}
+camera.position.y=2;
+loop();
+onresize=()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);};
+</script>
+</body>
+</html>/* ===== TIERE: KÜHE & SCHAFE ===== */
+const animals = []; // alle Tiere
+
+function addAnimal(type, x, z) {
+  let color = type === "cow" ? 0x654321 : 0xffffff; // braun für Kühe, weiß für Schafe
+  const mesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.8, 0.8, 0.8),
+    new THREE.MeshLambertMaterial({ color })
+  );
+  mesh.position.set(x, 0.8, z);
+  mesh.userData.type = type;
+  scene.add(mesh);
+  animals.push({mesh, type, breeding: false, target:null});
+}
+
+/* ===== TIER ZUFÄLLIGE BEWEGUNG ===== */
+function moveAnimals(){
+  animals.forEach(a=>{
+    if(!a.target || Math.random()<0.01){
+      a.target = {x:a.mesh.position.x + (Math.random()*4-2), z:a.mesh.position.z + (Math.random()*4-2)};
+    }
+    if(a.target){
+      const dx = a.target.x - a.mesh.position.x;
+      const dz = a.target.z - a.mesh.position.z;
+      const dist = Math.sqrt(dx*dx + dz*dz);
+      if(dist>0.02){
+        a.mesh.position.x += (dx/dist)*0.02;
+        a.mesh.position.z += (dz/dist)*0.02;
+      } else a.target = null;
+    }
+  });
+}
+
+/* ===== INTERAKTION MIT WEIZEN ===== */
+function feedAnimal(animal) {
+  if(player.inv[slot] && player.inv[slot].type === "wheat"){
+    // Tier in Zuchtmodus setzen
+    animal.breeding = true;
+    // Weizen verbrauchen
+    const idx = player.inv.findIndex(i=>i && i.type==="wheat");
+    if(idx!==-1) player.inv[idx]=null;
+    drawUI();
+  }
+}
+
+/* ===== ZUCHT ===== */
+function breedAnimals(){
+  animals.forEach(a=>{
+    if(a.breeding){
+      animals.forEach(b=>{
+        if(b !== a && b.type === a.type && b.breeding){
+          const dx = a.mesh.position.x - b.mesh.position.x;
+          const dz = a.mesh.position.z - b.mesh.position.z;
+          if(Math.sqrt(dx*dx + dz*dz) < 1.5){
+            // Baby erzeugen
+            addAnimal(a.type, a.mesh.position.x+0.5, a.mesh.position.z+0.5);
+            a.breeding = false; b.breeding = false;
+          }
+        }
+      });
+    }
+  });
+}
+
+/* ===== LOOP ERWEITERN ===== */
+function loop(){
+  requestAnimationFrame(loop);
+  if(controls.isLocked){
+    if(keys.KeyW)controls.moveForward(0.1);
+    if(keys.KeyS)controls.moveForward(-0.1);
+    if(keys.KeyA)controls.moveRight(-0.1);
+    if(keys.KeyD)controls.moveRight(0.1);
+    player.pos.copy(camera.position);
+  }
+  moveVillagers();
+  villagerTradingAnimation();
+  villagerLecternFarm();
+  moveAnimals();
+  breedAnimals();
+  renderer.render(scene,camera);
+}
+
+/* ===== TIERE PLATZIEREN ===== */
+for(let i=0;i<5;i++){
+  addAnimal("cow", Math.random()*10-5, Math.random()*10-5);
+  addAnimal("sheep", Math.random()*10-5, Math.random()*10-5);
+}
+
+/* ===== WEIZEN INTERAKTION MIT MAUSKLICK ===== */
+window.addEventListener("mousedown", e=>{
+  if(!controls.isLocked) return;
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2(0,0), camera);
+  const hits = ray.intersectObjects(animals.map(a=>a.mesh));
+  if(hits.length>0){
+    const a = animals.find(an=>an.mesh===hits[0].object);
+    feedAnimal(a);
+  }
+});
